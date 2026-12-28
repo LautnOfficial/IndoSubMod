@@ -1,3 +1,34 @@
+## 1.6.60 — 2026-10-12
+
+- Show the correct provider name in translation response errors.
+- Retry incomplete local Ollama responses with smaller batches to support compact models.
+- Remove duplicated error text and reset the progress bar when processing fails.
+
+## 1.6.59 — 2026-10-12
+
+- Limit provider and local configuration JSON reads to prevent memory exhaustion from oversized responses or files.
+- Prevent FFmpeg diagnostics from blocking video processing and retain only the final error details.
+- Pin CTranslate2 to 4.8.2, which includes the fix for CVE-2026-102567.
+- Keep the Ollama download button and update both installer and portable builds.
+
+## 1.6.58 — 2026-10-12
+
+- Adds a gold bilingual button to open the official Ollama for Windows download page.
+- Caps provider JSON responses and error bodies to prevent unbounded memory use.
+- Updates the user guides to match the app's Ollama installation flow.
+
+## 1.6.57 — 2026-10-12
+
+- Moves the AI Lautan Mod logo left in the application banner, as indicated.
+
+## 1.6.56 — 2026-10-12
+
+- Replaces stretched themed button images with directly rendered rounded gradient buttons, matching the installer's gold face, clean edges, border, and hover/pressed states.
+
+## 1.6.55 — 2026-10-12
+
+- Gives all application buttons the same gold gradient, rounded corners, border, text treatment, and hover/pressed states as the installer buttons.
+
 ## 1.6.54 — 2026-10-12
 
 - Shrinks the installer version panel to fit its two version labels without excess empty space.
@@ -302,4 +333,12 @@
 ## 1.6.18
 - В MKV добавляется оформленная дорожка ASS с полупрозрачной серо-графитовой подложкой под субтитрами.
 - Отдельный файл SRT остаётся доступен как текстовая версия без оформления.
+
+
+# IndoSubMod Version History
+
+## 1.6.61 — 2026-10-12
+
+- Integrates the AI Lautan Mod emblem into the hero artwork and removes the separate overlay logo.
+- Adds Indonesian traditional houses beside the Indonesian flag, which is positioned farther left in the banner.
 

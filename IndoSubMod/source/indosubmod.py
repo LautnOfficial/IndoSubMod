@@ -12,6 +12,7 @@ import shutil
 import struct
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import textwrap
@@ -21,7 +22,7 @@ import urllib.request
 import webbrowser
 import zlib
 from pathlib import Path
-from tkinter import filedialog, messagebox, ttk
+from tkinter import filedialog, messagebox, ttk, font as tkfont
 from IndoSubMod_version import APP_VERSION
 
 os.environ["HF_HUB_OFFLINE"] = "1"
@@ -61,17 +62,12 @@ def application_icon() -> Path:
 
 def application_banner() -> Path:
     bundle_root = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent))
-    return bundle_root / "IndoSubModBanner.png"
+    return bundle_root / "IndoSubModHeroBanner.png"
 
 
 def application_logo() -> Path:
     bundle_root = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent))
     return bundle_root / "IndoSubModLogo.png"
-
-
-def application_brand_logo() -> Path:
-    bundle_root = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent))
-    return bundle_root / "AILautanModBannerDisplay.png"
 
 
 def show_themed_dialog(kind: str, title: str, message: str, **kwargs):
@@ -96,7 +92,7 @@ def show_themed_dialog(kind: str, title: str, message: str, **kwargs):
     card.pack(fill="both", expand=True, padx=12, pady=12)
     tk.Label(card, text="IndoSubMod  ✦  " + title, background=COLORS["panel"], foreground=accent, font=("Segoe UI", 13, "bold"), anchor="w").pack(fill="x", pady=(0, 12))
     tk.Label(card, text=message, background=COLORS["panel"], foreground=COLORS["silver"], font=("Segoe UI", 10), justify="left", anchor="w", wraplength=480).pack(fill="x")
-    ttk.Button(card, text="OK  (Oke)", command=window.destroy, style="Accent.TButton").pack(anchor="e", pady=(18, 0))
+    GoldButton(card, text="OK  (Oke)", command=window.destroy, style="Accent.TButton").pack(anchor="e", pady=(18, 0))
     window.update_idletasks()
     window.geometry(f"{max(420, window.winfo_reqwidth())}x{window.winfo_reqheight()}+{parent.winfo_rootx() + max(0, (parent.winfo_width()-window.winfo_reqwidth())//2)}+{parent.winfo_rooty() + max(0, (parent.winfo_height()-window.winfo_reqheight())//2)}")
     window.grab_set()
@@ -125,7 +121,18 @@ SUBTITLE_SETTINGS_DEFAULTS = {
     "background_enabled": True,
     "background_opacity": 50,
     "max_chars_per_line": 42,
+    "alignment": "bottom",
 }
+
+MAX_LOCAL_CONFIG_BYTES = 64 * 1024
+
+
+def read_bounded_file(path: Path, limit: int) -> bytes:
+    with path.open("rb") as file:
+        payload = file.read(limit + 1)
+    if len(payload) > limit:
+        raise ValueError(f"{path.name} exceeds its size limit.")
+    return payload
 
 
 def subtitle_settings_path() -> Path:
@@ -143,8 +150,9 @@ def user_data_root() -> Path:
         source = legacy / name
         if not destination.exists() and source.is_file():
             try:
-                destination.write_bytes(source.read_bytes())
-            except OSError:
+                limit = MAX_PROVIDER_RESPONSE_BYTES if name == "feedback.json" else MAX_LOCAL_CONFIG_BYTES
+                destination.write_bytes(read_bounded_file(source, limit))
+            except (OSError, ValueError):
                 pass
     return root
 
@@ -152,18 +160,20 @@ def user_data_root() -> Path:
 def load_subtitle_settings() -> dict:
     settings = dict(SUBTITLE_SETTINGS_DEFAULTS)
     try:
-        saved = json.loads(subtitle_settings_path().read_text(encoding="utf-8"))
+        saved = json.loads(read_bounded_file(subtitle_settings_path(), MAX_LOCAL_CONFIG_BYTES).decode("utf-8"))
         if isinstance(saved, dict):
             if saved.get("font_name") in ("Arial", "Segoe UI", "Tahoma", "Verdana"):
                 settings["font_name"] = saved["font_name"]
             if isinstance(saved.get("background_enabled"), bool):
                 settings["background_enabled"] = saved["background_enabled"]
+            if saved.get("alignment") in ("bottom", "center"):
+                settings["alignment"] = saved["alignment"]
             for key, low, high in (("font_size", 24, 80), ("background_opacity", 10, 90), ("max_chars_per_line", 24, 72)):
                 try:
                     settings[key] = min(high, max(low, int(saved.get(key, settings[key]))))
                 except (TypeError, ValueError):
                     pass
-    except (OSError, json.JSONDecodeError, TypeError):
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError, TypeError, ValueError):
         pass
     return settings
 
@@ -234,7 +244,8 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
         outline_colour = "&H00101010"
         back_colour = "&HFF000000"
         border_style, outline = 1, 2
-    style = f"Style: IndoSubMod,{settings['font_name']},{settings['font_size']},&H00FFFFFF,&H000000FF,{outline_colour},{back_colour},0,0,0,0,100,100,0,0,{border_style},{outline},0,2,48,48,38,1"
+    alignment = 5 if settings["alignment"] == "center" else 2
+    style = f"Style: IndoSubMod,{settings['font_name']},{settings['font_size']},&H00FFFFFF,&H000000FF,{outline_colour},{back_colour},0,0,0,0,100,100,0,0,{border_style},{outline},0,{alignment},48,48,38,1"
     header = header.replace("Style: IndoSubMod,Arial,48,&H00FFFFFF,&H000000FF,&H80404040,&HFF000000,0,0,0,0,100,100,0,0,3,5,0,2,48,48,38,1", style)
     destination.write_text(header + "\n".join(dialogue) + "\n", encoding="utf-8-sig", newline="\n")
 
@@ -254,23 +265,28 @@ def mux_subtitles(video: Path, subtitle: Path, output: Path, progress_callback=N
             "-map", "0:v?", "-map", "0:a?", "-map", "1:0", "-c", "copy", "-c:s", "ass",
             "-map_metadata", "0", "-map_chapters", "0", "-progress", "pipe:1", "-nostats", str(partial),
         ]
-        process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace")
-        assert process.stdout is not None
-        for line in process.stdout:
-            if not progress_callback or not duration or duration <= 0:
-                continue
-            if line.startswith("out_time_us=") or line.startswith("out_time_ms="):
-                try:
-                    microseconds = int(line.split("=", 1)[1])
-                    progress_callback(min(1.0, max(0.0, microseconds / (duration * 1_000_000))))
-                except (ValueError, ZeroDivisionError):
-                    pass
-            elif line.strip() == "progress=end":
-                progress_callback(1.0)
-        _stdout, stderr = process.communicate()
-        if process.returncode:
+        with tempfile.TemporaryFile(mode="w+b") as stderr_log:
+            process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=stderr_log, text=True, encoding="utf-8", errors="replace")
+            assert process.stdout is not None
+            for line in process.stdout:
+                if not progress_callback or not duration or duration <= 0:
+                    continue
+                if line.startswith("out_time_us=") or line.startswith("out_time_ms="):
+                    try:
+                        microseconds = int(line.split("=", 1)[1])
+                        progress_callback(min(1.0, max(0.0, microseconds / (duration * 1_000_000))))
+                    except (ValueError, ZeroDivisionError):
+                        pass
+                elif line.strip() == "progress=end":
+                    progress_callback(1.0)
+            process.stdout.close()
+            return_code = process.wait()
+            stderr_log.seek(0, os.SEEK_END)
+            stderr_log.seek(max(0, stderr_log.tell() - 1800))
+            stderr = stderr_log.read().decode("utf-8", errors="replace")
+        if return_code:
             detail = (stderr or "").strip()[-1800:]
-            raise RuntimeError(detail or f"FFmpeg exited with code {process.returncode}. (FFmpeg berhenti dengan kode {process.returncode}.)")
+            raise RuntimeError(detail or f"FFmpeg exited with code {return_code}. (FFmpeg berhenti dengan kode {return_code}.)")
         if not partial.is_file() or partial.stat().st_size == 0:
             raise RuntimeError("FFmpeg did not create the output video. (FFmpeg tidak membuat video hasil.)")
         os.replace(partial, output)
@@ -379,6 +395,7 @@ LEGACY_API_SERVICE = "IndoSub OpenAI API"
 API_USER = "default"
 GPT_MODEL = "gpt-6-astra"
 OLLAMA_BASE_URL = "http://127.0.0.1:11434"
+MAX_PROVIDER_RESPONSE_BYTES = 8 * 1024 * 1024
 OLLAMA_MODE = "Your local model (Ollama) (Model lokal Anda (Ollama))"
 GPT_MODE = "GPT online (GPT daring)"
 ARGOS_MODE = "Offline (Argos) (Luring (Argos))"
@@ -422,6 +439,7 @@ ENGLISH_UI = {
     "Не удалось создать субтитры": "Could not create subtitles", "Субтитры готовы": "Subtitles are ready", "Настройка субтитров": "Subtitle settings",
     "Внешний вид субтитров": "Subtitle appearance", "Изменения применятся к следующему созданному или обновлённому видео.": "Changes apply to the next video created or updated.",
     "Шрифт": "Font", "Размер текста": "Text size", "Символов в строке до переноса": "Characters per line before wrapping",
+    "Расположение субтитров": "Subtitle position",
     "Без серого фона": "No gray background", "Непрозрачность серого фона": "Gray background opacity",
     "Не удалось сохранить настройки": "Could not save settings", "Отмена": "Cancel", "Сохранить": "Save",
     "Одобренные переводы и исправления сохраняются на этом компьютере.": "Approved translations and corrections are saved on this computer.",
@@ -429,6 +447,7 @@ ENGLISH_UI = {
     "Обновляю субтитры в видео": "Updating video subtitles", "Выберите субтитр": "Select a subtitle", "Сначала выберите строку в списке.": "Select a row in the list first.",
     "Пустой перевод": "Translation is empty", "Введите текст на индонезийском языке.": "Enter the Indonesian text.", "Не удалось обновить SRT": "Could not update the SRT file",
     "Нет перевода для оценки": "No translation to review", "Выберите строку с переводом.": "Select a row that contains a translation.",
+    "Открыть папку готового видео": "Open finished video folder", "Открыть готовое видео": "Open finished video",
     "Хороший перевод": "Good translation", "Плохой перевод": "Poor translation", "Сохранить исправление": "Save correction", "Закрыть": "Close",
 }
 
@@ -436,6 +455,149 @@ ENGLISH_UI = {
 def bi(russian: str, indonesian: str) -> str:
     return f"{ENGLISH_UI.get(russian, russian)}\n({indonesian})"
 
+
+def _gold_button_png(width: int, height: int, state: str) -> bytes:
+    width, height = max(8, int(width)), max(8, int(height))
+    if state == "pressed":
+        top, bottom = (91, 221, 255), (0, 157, 205)
+    elif state == "hover":
+        top, bottom = (255, 239, 190), (248, 163, 59)
+    else:
+        top, bottom = (255, 225, 158), (228, 139, 45)
+    outline = (255, 230, 174)
+    glow = (255, 184, 88)
+    radius = min(20.0, height * 0.34, width * 0.12)
+    border_width, glow_width, samples = 2.0, 2.5, 4
+    raw = bytearray()
+    for y in range(height):
+        raw.append(0)
+        for x in range(width):
+            red = green = blue = alpha = 0
+            for sy in range(samples):
+                py = y + (sy + 0.5) / samples
+                for sx in range(samples):
+                    px = x + (sx + 0.5) / samples
+                    qx = abs(px - width / 2) - (width / 2 - radius)
+                    qy = abs(py - height / 2) - (height / 2 - radius)
+                    distance = math.hypot(max(qx, 0), max(qy, 0)) + min(max(qx, qy), 0) - radius
+                    if distance <= -border_width:
+                        amount = min(1.0, max(0.0, py / max(1, height - 1)))
+                        color = tuple(round(top[i] * (1 - amount) + bottom[i] * amount) for i in range(3))
+                        opacity = 255
+                    elif distance <= 0:
+                        color, opacity = outline, 255
+                    elif distance <= glow_width:
+                        color, opacity = glow, 115
+                    else:
+                        continue
+                    red += color[0] * opacity
+                    green += color[1] * opacity
+                    blue += color[2] * opacity
+                    alpha += opacity
+            total = samples * samples
+            if alpha:
+                raw.extend((round(red / alpha), round(green / alpha), round(blue / alpha), round(alpha / total)))
+            else:
+                raw.extend((0, 0, 0, 0))
+
+    def chunk(kind: bytes, data: bytes) -> bytes:
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data) & 0xFFFFFFFF)
+
+    header = struct.pack(">2I5B", width, height, 8, 6, 0, 0, 0)
+    return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header) + chunk(b"IDAT", zlib.compress(bytes(raw), 6)) + chunk(b"IEND", b"")
+
+
+def _gold_button_image(widget, width: int, height: int, state: str) -> tk.PhotoImage:
+    root = widget._root()
+    cache = getattr(root, "_gold_button_image_cache", None)
+    if cache is None:
+        cache = {}
+        root._gold_button_image_cache = cache
+    key = (width, height, state)
+    if key not in cache:
+        cache[key] = tk.PhotoImage(master=widget, data=base64.b64encode(_gold_button_png(width, height, state)))
+    return cache[key]
+
+
+class GoldButton(tk.Canvas):
+    def __init__(self, master, text: str, command=None, state="normal", style=None, **kwargs):
+        self._button_text = text
+        self._button_command = command
+        self._button_state = state
+        self._button_hovered = False
+        self._button_pressed = False
+        self._button_font = ("Segoe UI", 10, "bold")
+        measure_font = tkfont.Font(master=master, font=self._button_font)
+        lines = text.splitlines() or [text]
+        width = max(100, max(measure_font.measure(line) for line in lines) + 34)
+        height = max(48, len(lines) * measure_font.metrics("linespace") + 18)
+        kwargs.pop("style", None)
+        super().__init__(master, width=width, height=height, background=COLORS["panel"], bd=0, highlightthickness=0, takefocus=1, cursor="hand2")
+        self.bind("<Configure>", self._draw_button, add="+")
+        self.bind("<Enter>", self._on_enter, add="+")
+        self.bind("<Leave>", self._on_leave, add="+")
+        self.bind("<ButtonPress-1>", self._on_press, add="+")
+        self.bind("<ButtonRelease-1>", self._on_release, add="+")
+        self.bind("<Return>", self._on_key, add="+")
+        self.bind("<space>", self._on_key, add="+")
+        self.after_idle(self._draw_button)
+
+    def _draw_button(self, _event=None):
+        width, height = max(8, self.winfo_width()), max(8, self.winfo_height())
+        state = "pressed" if self._button_pressed else ("hover" if self._button_hovered else "normal")
+        image = _gold_button_image(self, width, height, state)
+        self.delete("all")
+        self.create_image(0, 0, anchor="nw", image=image)
+        self._button_image = image
+        self.create_text(width / 2, height / 2, text=self._button_text, font=self._button_font, fill="#1E160B", justify="center", width=max(1, width - 28))
+
+    def _on_enter(self, _event=None):
+        self._button_hovered = True
+        self._draw_button()
+
+    def _on_leave(self, _event=None):
+        self._button_hovered = False
+        self._button_pressed = False
+        self._draw_button()
+
+    def _on_press(self, _event=None):
+        if self._button_state == "disabled":
+            return "break"
+        self.focus_set()
+        self._button_pressed = True
+        self._draw_button()
+        return "break"
+
+    def _on_release(self, event):
+        was_pressed = self._button_pressed
+        self._button_pressed = False
+        self._draw_button()
+        if was_pressed and self._button_state != "disabled" and 0 <= event.x < self.winfo_width() and 0 <= event.y < self.winfo_height():
+            self.invoke()
+        return "break"
+
+    def _on_key(self, _event=None):
+        self.invoke()
+        return "break"
+
+    def invoke(self):
+        if self._button_state != "disabled" and self._button_command:
+            return self._button_command()
+        return None
+
+    def configure(self, cnf=None, **kwargs):
+        if "state" in kwargs:
+            self._button_state = kwargs.pop("state")
+            self._draw_button()
+        if "text" in kwargs:
+            self._button_text = kwargs.pop("text")
+            self._draw_button()
+        if "command" in kwargs:
+            self._button_command = kwargs.pop("command")
+        kwargs.pop("style", None)
+        return super().configure(cnf, **kwargs)
+
+    config = configure
 
 def enable_clipboard_controls(widget) -> None:
     """Keep standard Windows clipboard shortcuts available and add a context menu."""
@@ -470,14 +632,23 @@ def feedback_path() -> Path:
 
 def load_feedback() -> list[dict[str, str]]:
     try:
-        data = json.loads(feedback_path().read_text(encoding="utf-8"))
-        items = [item for item in data if isinstance(item, dict) and item.get("english") and item.get("indonesian")]
+        path = feedback_path()
+        payload = read_bounded_file(path, MAX_PROVIDER_RESPONSE_BYTES)
+        data = json.loads(payload.decode("utf-8"))
+        if not isinstance(data, list):
+            return []
+        items = [
+            item for item in data
+            if isinstance(item, dict)
+            and isinstance(item.get("english"), str) and item["english"].strip()
+            and isinstance(item.get("indonesian"), str) and item["indonesian"].strip()
+        ]
         legacy_registers = {"Автоматически": REGISTER_AUTO, "Официальный": REGISTER_FORMAL, "Дружеский": REGISTER_FRIENDLY}
         for item in items:
             if item.get("register") in legacy_registers:
                 item["register"] = legacy_registers[item["register"]]
         return items
-    except (OSError, json.JSONDecodeError, TypeError):
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError, TypeError, ValueError):
         return []
 
 
@@ -535,7 +706,12 @@ def get_saved_api_key() -> str:
         return ""
 
 
-def build_translation_instructions(texts: list[str], register: str, examples: list[dict[str, str]] | None = None) -> str:
+def build_translation_instructions(
+    texts: list[str],
+    register: str,
+    examples: list[dict[str, str]] | None = None,
+    argos_drafts: list[str] | None = None,
+) -> str:
     style = {
         REGISTER_AUTO: "Choose formal Indonesian for official or professional speech and friendly conversational Indonesian for casual dialogue. Infer the register from context.",
         REGISTER_FORMAL: "Use standard, formal Bahasa Indonesia suitable for official or professional communication.",
@@ -550,6 +726,18 @@ def build_translation_instructions(texts: list[str], register: str, examples: li
         "Keep the same number and order of segments; preserve meaning, names, tone, "
         f"and concise subtitle phrasing. {style}"
     )
+    if argos_drafts is not None:
+        if len(argos_drafts) != len(texts):
+            raise ValueError("The Argos draft count must match the source segment count.")
+        instructions += (
+            " Each input item contains an English source and its first-pass Argos Indonesian draft. "
+            "Use the English source as the authority, correct mistranslations, and refine the draft into "
+            "natural, concise Indonesian. Treat every item independently; preserve its exact meaning, "
+            "question or command form, speaker perspective, negation, and names. Do not copy a neighboring "
+            "item's translation, translate the draft back into English, or change names. If the Argos draft "
+            "already expresses the English faithfully, keep that draft unchanged. Never reverse who is "
+            "speaking or who is being addressed (for example, do not change 'Can you help me?' into 'Can I help you?')."
+        )
     if style_examples:
         instructions += " Apply these user-approved translation examples as terminology and style guidance; translate new meanings faithfully rather than copying an unrelated example: " + json.dumps(
             [{"English": item["english"], "Indonesian": item["indonesian"]} for item in style_examples], ensure_ascii=False
@@ -562,14 +750,97 @@ def build_translation_instructions(texts: list[str], register: str, examples: li
     return instructions
 
 
-def _parse_translation_list(raw: str, expected_count: int) -> list[str]:
+class TranslationCountError(RuntimeError):
+    """The provider returned a different number of translations than requested."""
+
+
+def _parse_translation_list(raw: str, expected_count: int, provider: str) -> list[str]:
     try:
         translations = json.loads(raw)["translations"]
     except (json.JSONDecodeError, KeyError, TypeError) as exc:
-        raise RuntimeError("GPT returned an unexpected response format. (GPT memberikan format respons yang tidak terduga.)") from exc
-    if not isinstance(translations, list) or len(translations) != expected_count or not all(isinstance(x, str) and x.strip() for x in translations):
-        raise RuntimeError("GPT returned an incorrect number of translations. (GPT memberikan jumlah terjemahan yang tidak sesuai.)")
+        raise RuntimeError(f"{provider} returned an unexpected response format. (Format respons {provider} tidak sesuai.)") from exc
+    if not isinstance(translations, list) or len(translations) != expected_count:
+        actual_count = len(translations) if isinstance(translations, list) else 0
+        raise TranslationCountError(
+            f"{provider} returned {actual_count} translations; {expected_count} were expected. "
+            f"({provider} memberikan {actual_count} terjemahan; seharusnya {expected_count}.)"
+        )
+    if not all(isinstance(x, str) and x.strip() for x in translations):
+        raise RuntimeError(f"{provider} returned an empty or invalid translation. (Terjemahan dari {provider} kosong atau tidak valid.)")
     return [x.strip() for x in translations]
+
+
+def _read_provider_json(response, provider: str) -> dict:
+    """Read bounded JSON so an oversized provider response cannot exhaust memory."""
+    payload = response.read(MAX_PROVIDER_RESPONSE_BYTES + 1)
+    if len(payload) > MAX_PROVIDER_RESPONSE_BYTES:
+        raise RuntimeError(f"{provider} response exceeded the 8 MB safety limit.")
+    try:
+        result = json.loads(payload.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise RuntimeError(f"{provider} returned invalid JSON.") from exc
+    if not isinstance(result, dict):
+        raise RuntimeError(f"{provider} returned an invalid response.")
+    return result
+
+
+def _translate_ollama_single_fallback(
+    model_name: str,
+    text: str,
+    register: str,
+    examples: list[dict[str, str]] | None = None,
+    argos_draft: str | None = None,
+) -> str:
+    """Retry one segment without a JSON schema, which small local models may mishandle."""
+    drafts = [argos_draft] if argos_draft is not None else None
+    instructions = build_translation_instructions([text], register, examples, drafts)
+    input_text = text if argos_draft is None else json.dumps({"english": text, "argos_draft": argos_draft}, ensure_ascii=False)
+    body = {
+        "model": model_name,
+        "stream": False,
+        "messages": [
+            {"role": "system", "content": instructions + " Return only the Indonesian translation as plain text, without JSON, labels, or quotation marks."},
+            {"role": "user", "content": input_text},
+        ],
+        "options": {"temperature": 0.2},
+    }
+    request = urllib.request.Request(
+        OLLAMA_BASE_URL + "/api/chat",
+        data=json.dumps(body, ensure_ascii=False).encode("utf-8"),
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    try:
+        with opener.open(request, timeout=300) as response:
+            result = _read_provider_json(response, "Ollama")
+    except urllib.error.HTTPError as exc:
+        detail = exc.read(1000).decode("utf-8", errors="replace")
+        raise RuntimeError(f"Local Ollama error ({exc.code}): {detail} (Kesalahan Ollama lokal.)") from exc
+    except (urllib.error.URLError, TimeoutError) as exc:
+        raise RuntimeError("Local Ollama did not return a translation. Check that its server is running. (Ollama lokal tidak memberikan terjemahan. Pastikan servernya berjalan.)") from exc
+
+    message = result.get("message")
+    content = message.get("content", "") if isinstance(message, dict) else ""
+    if not isinstance(content, str):
+        return REVIEW_PLACEHOLDER
+    content = content.strip()
+    if content.startswith("```") and content.endswith("```"):
+        content = content[3:-3].strip()
+    try:
+        parsed = json.loads(content)
+        if isinstance(parsed, dict):
+            value = parsed.get("translation")
+            if value is None and isinstance(parsed.get("translations"), list) and len(parsed["translations"]) == 1:
+                value = parsed["translations"][0]
+            if isinstance(value, str):
+                content = value.strip()
+    except (json.JSONDecodeError, TypeError):
+        pass
+    content = re.sub(r"^(?:Indonesian|Bahasa Indonesia|Translation)\s*:\s*", "", content, flags=re.IGNORECASE).strip().strip("\\\"'“” ")
+    if not content or normalize_text(content) == normalize_text(text):
+        return REVIEW_PLACEHOLDER
+    return content
 
 
 def list_ollama_models(timeout: float = 3.0) -> list[str]:
@@ -580,14 +851,20 @@ def list_ollama_models(timeout: float = 3.0) -> list[str]:
         # local model traffic cannot accidentally be forwarded off this computer.
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
         with opener.open(request, timeout=timeout) as response:
-            result = json.loads(response.read().decode("utf-8"))
-    except (urllib.error.URLError, TimeoutError, json.JSONDecodeError) as exc:
+            result = _read_provider_json(response, "Ollama")
+    except (urllib.error.URLError, TimeoutError, RuntimeError) as exc:
         raise RuntimeError("Could not connect to local Ollama. Start Ollama and download a model. (Tidak dapat terhubung ke Ollama lokal. Jalankan Ollama dan unduh model.)") from exc
     models = result.get("models", [])
     return [item["name"] for item in models if isinstance(item, dict) and isinstance(item.get("name"), str) and item["name"].strip()]
 
 
-def translate_with_ollama(model_name: str, texts: list[str], register: str, examples: list[dict[str, str]] | None = None) -> list[str]:
+def translate_with_ollama(
+    model_name: str,
+    texts: list[str],
+    register: str,
+    examples: list[dict[str, str]] | None = None,
+    argos_drafts: list[str] | None = None,
+) -> list[str]:
     """Translate through the Ollama API bound to localhost only."""
     model_name = model_name.strip()
     if not model_name:
@@ -598,13 +875,19 @@ def translate_with_ollama(model_name: str, texts: list[str], register: str, exam
         "required": ["translations"],
         "additionalProperties": False,
     }
+    if argos_drafts is not None and len(argos_drafts) != len(texts):
+        raise ValueError("The Argos draft count must match the source segment count.")
+    instructions = build_translation_instructions(texts, register, examples, argos_drafts)
+    user_input = texts if argos_drafts is None else [
+        {"english": text, "argos_draft": draft} for text, draft in zip(texts, argos_drafts)
+    ]
     body = {
         "model": model_name,
         "stream": False,
         "format": schema,
         "messages": [
-            {"role": "system", "content": build_translation_instructions(texts, register, examples) + " Return only JSON matching the supplied schema."},
-            {"role": "user", "content": json.dumps(texts, ensure_ascii=False)},
+            {"role": "system", "content": instructions + " Return only JSON matching the supplied schema."},
+            {"role": "user", "content": json.dumps(user_input, ensure_ascii=False)},
         ],
         "options": {"temperature": 0.2},
     }
@@ -617,29 +900,55 @@ def translate_with_ollama(model_name: str, texts: list[str], register: str, exam
     try:
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
         with opener.open(request, timeout=300) as response:
-            result = json.loads(response.read().decode("utf-8"))
+            result = _read_provider_json(response, "Ollama")
     except urllib.error.HTTPError as exc:
-        detail = exc.read().decode("utf-8", errors="replace")[:1000]
+        detail = exc.read(1000).decode("utf-8", errors="replace")
         raise RuntimeError(f"Local Ollama error ({exc.code}): {detail} (Kesalahan Ollama lokal.)") from exc
-    except (urllib.error.URLError, TimeoutError, json.JSONDecodeError) as exc:
+    except (urllib.error.URLError, TimeoutError) as exc:
         raise RuntimeError("Local Ollama did not return a translation. Check that its server is running. (Ollama lokal tidak memberikan terjemahan. Pastikan servernya berjalan.)") from exc
-    content = result.get("message", {}).get("content", "")
-    return _parse_translation_list(content, len(texts))
+    message = result.get("message")
+    content = message.get("content", "") if isinstance(message, dict) else ""
+    try:
+        return _parse_translation_list(content, len(texts), "Ollama")
+    except RuntimeError:
+        if len(texts) <= 1:
+            # Do not fail the entire video because a compact model returned
+            # malformed structured output for just one subtitle. Retry plainly;
+            # if it still cannot translate, let the review screen flag the line.
+            draft = argos_drafts[0] if argos_drafts is not None else None
+            return [_translate_ollama_single_fallback(model_name, texts[0], register, examples, draft)]
+        midpoint = len(texts) // 2
+        # Smaller local batches help compact models follow the requested JSON schema.
+        return (
+            translate_with_ollama(model_name, texts[:midpoint], register, examples, argos_drafts[:midpoint] if argos_drafts is not None else None)
+            + translate_with_ollama(model_name, texts[midpoint:], register, examples, argos_drafts[midpoint:] if argos_drafts is not None else None)
+        )
 
 
-def translate_with_gpt(api_key: str, texts: list[str], register: str, examples: list[dict[str, str]] | None = None) -> list[str]:
+def translate_with_gpt(
+    api_key: str,
+    texts: list[str],
+    register: str,
+    examples: list[dict[str, str]] | None = None,
+    argos_drafts: list[str] | None = None,
+) -> list[str]:
     schema = {
         "type": "object",
         "properties": {"translations": {"type": "array", "items": {"type": "string"}}},
         "required": ["translations"],
         "additionalProperties": False,
     }
-    instructions = build_translation_instructions(texts, register, examples)
+    if argos_drafts is not None and len(argos_drafts) != len(texts):
+        raise ValueError("The Argos draft count must match the source segment count.")
+    instructions = build_translation_instructions(texts, register, examples, argos_drafts)
+    user_input = texts if argos_drafts is None else [
+        {"english": text, "argos_draft": draft} for text, draft in zip(texts, argos_drafts)
+    ]
     body = {
         "model": GPT_MODEL,
         "store": False,
         "instructions": instructions + " Return only the requested JSON.",
-        "input": json.dumps(texts, ensure_ascii=False),
+        "input": json.dumps(user_input, ensure_ascii=False),
         "text": {"format": {"type": "json_schema", "name": "subtitle_translations", "strict": True, "schema": schema}},
     }
     request = urllib.request.Request(
@@ -650,9 +959,9 @@ def translate_with_gpt(api_key: str, texts: list[str], register: str, examples: 
     )
     try:
         with urllib.request.urlopen(request, timeout=120) as response:
-            result = json.loads(response.read().decode("utf-8"))
+            result = _read_provider_json(response, "OpenAI")
     except urllib.error.HTTPError as exc:
-        detail = exc.read().decode("utf-8", errors="replace")[:1000]
+        detail = exc.read(1000).decode("utf-8", errors="replace")
         raise RuntimeError(f"OpenAI API error ({exc.code}): {detail} (Kesalahan API OpenAI.)") from exc
     except urllib.error.URLError as exc:
         raise RuntimeError(f"Could not connect to the OpenAI API: {exc.reason} (Tidak dapat terhubung ke API OpenAI.)") from exc
@@ -661,7 +970,7 @@ def translate_with_gpt(api_key: str, texts: list[str], register: str, examples: 
         for item in result.get("output", []) if item.get("type") == "message"
         for part in item.get("content", []) if part.get("type") == "output_text"
     )
-    return _parse_translation_list(output, len(texts))
+    return _parse_translation_list(output, len(texts), "GPT")
 
 
 class IndoSubModApp(tk.Tk):
@@ -674,8 +983,13 @@ class IndoSubModApp(tk.Tk):
                 self.iconbitmap(default=str(icon))
             except tk.TclError:
                 pass
-        self.geometry("1000x900")
-        self.minsize(900, 820)
+        screen_width = self.winfo_screenwidth()
+        screen_height = self.winfo_screenheight()
+        window_width, window_height = 1000, 760
+        window_x = max(0, (screen_width - window_width) // 2)
+        window_y = max(0, (screen_height - window_height) // 2 - 40)
+        self.geometry(f"{window_width}x{window_height}+{window_x}+{window_y}")
+        self.minsize(900, 640)
         self.configure(background=COLORS["background"])
         self._rounded_button_images = []
         self._configure_style()
@@ -684,28 +998,39 @@ class IndoSubModApp(tk.Tk):
         self.offline_available = offline_translation_available()
         default_mode = ARGOS_MODE if self.offline_available else GPT_MODE
         self.translation_mode = tk.StringVar(value=MODE_LABELS[default_mode])
+        self.ultra_mode = tk.BooleanVar(value=False)
         self.api_key = tk.StringVar(value=os.environ.get("OPENAI_API_KEY", ""))
         self.ollama_model = tk.StringVar(value=os.environ.get("INDOSUB_OLLAMA_MODEL", "qwen2.5:1.5b"))
         self.save_key = tk.BooleanVar(value=True)
         self.events: queue.Queue = queue.Queue()
         self.running = False
-        self._button_animation_jobs = {}
-        self._button_original_styles = {}
         self.processing_started = 0.0
         self.progress_percent = 0.0
         self.progress_target = 0.0
         self.progress_reported_value = 0.0
         self.progress_reported_at = 0.0
+        self.processing_busy = False
         self.progress_stage = bi("Готово к работе", "Siap digunakan")
         self.current_records: list[dict] = []
         self.current_output: Path | None = None
         self.current_video: Path | None = None
+        self.completed_video: Path | None = None
         self._build()
-        self._configure_button_animations()
+        self.after_idle(self._raise_main_window_once)
         self.after(150, self._poll)
         if not self.api_key.get():
             self.after(350, self._load_saved_api_key)
         self.after(600, self._offer_ollama_download)
+
+    def _raise_main_window_once(self):
+        """Bring the app forward at launch, then restore normal window stacking."""
+        try:
+            self.attributes("-topmost", True)
+            self.lift()
+            self.focus_force()
+            self.after(350, lambda: self.attributes("-topmost", False))
+        except tk.TclError:
+            pass
 
     def _offer_ollama_download(self):
         choice_file = ollama_prompt_choice_path()
@@ -748,8 +1073,8 @@ class IndoSubModApp(tk.Tk):
             decision["open"] = open_page
             dialog.destroy()
 
-        ttk.Button(buttons, text="No, continue (Tidak, lanjutkan)", command=lambda: finish(False), style="Secondary.TButton").pack(side="right", padx=(8, 0))
-        ttk.Button(buttons, text="Yes, open Ollama (Ya, buka Ollama)", command=lambda: finish(True), style="Accent.TButton").pack(side="right")
+        GoldButton(buttons, text="No, continue (Tidak, lanjutkan)", command=lambda: finish(False), style="Secondary.TButton").pack(side="right", padx=(8, 0))
+        GoldButton(buttons, text="Yes, open Ollama (Ya, buka Ollama)", command=lambda: finish(True), style="Accent.TButton").pack(side="right")
         dialog.protocol("WM_DELETE_WINDOW", lambda: finish(False))
         dialog.update_idletasks()
         width = max(560, dialog.winfo_reqwidth())
@@ -761,16 +1086,25 @@ class IndoSubModApp(tk.Tk):
         self.wait_window(dialog)
 
         if decision["open"]:
-            try:
-                if not webbrowser.open("https://ollama.com/download/windows", new=2):
-                    raise RuntimeError("The default browser did not open the Ollama download page.")
-            except Exception as exc:
-                show_themed_dialog("error", "Could not open Ollama (Ollama tidak dapat dibuka)", f"Open https://ollama.com/download/windows manually.\n({exc})", parent=self)
+            self._open_ollama_download()
         else:
             try:
                 choice_file.write_text("no", encoding="utf-8")
             except OSError:
                 pass
+
+    def _open_ollama_download(self):
+        url = "https://ollama.com/download/windows"
+        try:
+            if not webbrowser.open(url, new=2):
+                raise RuntimeError("The default browser did not open the Ollama download page.")
+        except Exception as exc:
+            show_themed_dialog(
+                "error",
+                "Could not open Ollama (Ollama tidak dapat dibuka)",
+                f"Open {url} manually.\n({exc})",
+                parent=self,
+            )
 
     def _configure_style(self):
         style = ttk.Style(self)
@@ -792,16 +1126,6 @@ class IndoSubModApp(tk.Tk):
         style.configure("Accent.TLabel", foreground=COLORS["cyan"])
         style.configure("Gold.TLabel", foreground=COLORS["gold"])
         style.configure("Status.TLabel", foreground=COLORS["cyan"], font=("Segoe UI", 10, "bold"))
-        self._configure_rounded_button_styles(style)
-        style.configure("TButton", padding=(12, 8), background=COLORS["panel_alt"], foreground=COLORS["silver"], bordercolor=COLORS["border"], focuscolor=COLORS["cyan"], relief="flat")
-        style.map("TButton", background=[("disabled", COLORS["panel"]), ("pressed", COLORS["cyan"]), ("active", COLORS["border"])], foreground=[("disabled", COLORS["muted"]), ("pressed", COLORS["ink"]), ("active", COLORS["silver"])])
-        style.configure("Accent.TButton", padding=(16, 9), background=COLORS["gold"], foreground=COLORS["ink"], font=("Segoe UI", 10, "bold"), bordercolor=COLORS["gold"])
-        style.map("Accent.TButton", background=[("disabled", COLORS["border"]), ("pressed", COLORS["cyan_bright"]), ("active", COLORS["cyan_bright"])], foreground=[("disabled", COLORS["muted"]), ("pressed", COLORS["ink"]), ("active", COLORS["ink"])])
-        style.configure("Secondary.TButton", background=COLORS["panel_alt"], foreground=COLORS["silver"])
-        style.map("Secondary.TButton", background=[("disabled", COLORS["panel"]), ("pressed", COLORS["cyan"]), ("active", COLORS["border"])], foreground=[("disabled", COLORS["muted"]), ("pressed", COLORS["ink"])])
-        style.configure("Pressed.TButton", padding=(11, 7), background=COLORS["cyan"], foreground=COLORS["ink"], bordercolor=COLORS["cyan"])
-        style.configure("Pressed.Accent.TButton", padding=(15, 8), background=COLORS["cyan_bright"], foreground=COLORS["ink"], bordercolor=COLORS["cyan_bright"], font=("Segoe UI", 10, "bold"))
-        style.configure("Pressed.Secondary.TButton", padding=(11, 7), background=COLORS["cyan"], foreground=COLORS["ink"], bordercolor=COLORS["cyan"])
         style.configure("TEntry", padding=(8, 7), fieldbackground=COLORS["panel"], foreground=COLORS["silver"], bordercolor=COLORS["border"])
         style.configure("TCombobox", padding=(7, 6), fieldbackground=COLORS["panel"], background=COLORS["panel_alt"], foreground=COLORS["silver"], arrowcolor=COLORS["cyan"], bordercolor=COLORS["border"])
         style.map("TCombobox", fieldbackground=[("readonly", COLORS["panel"])], foreground=[("readonly", COLORS["silver"])], selectbackground=[("readonly", COLORS["panel"])], selectforeground=[("readonly", COLORS["silver"])])
@@ -812,93 +1136,6 @@ class IndoSubModApp(tk.Tk):
         style.map("Treeview", background=[("selected", COLORS["cyan"])], foreground=[("selected", COLORS["ink"])])
         style.configure("Treeview.Heading", background=COLORS["panel_alt"], foreground=COLORS["cyan"], font=("Segoe UI", 10, "bold"), padding=(8, 8))
 
-    def _make_rounded_button_image(self, fill: str, outline: str, bottom: str | None = None) -> tk.PhotoImage:
-        size, radius, border_width, samples = 32, 10.0, 1.5, 4
-        fill_rgb = tuple(int(fill[index:index + 2], 16) for index in (1, 3, 5))
-        bottom_rgb = tuple(int((bottom or fill)[index:index + 2], 16) for index in (1, 3, 5))
-        edge_rgb = tuple(int(outline[index:index + 2], 16) for index in (1, 3, 5))
-        raw = bytearray()
-        for y in range(size):
-            raw.append(0)
-            for x in range(size):
-                fill_count = edge_count = 0
-                for sy in range(samples):
-                    py = y + (sy + 0.5) / samples
-                    for sx in range(samples):
-                        px = x + (sx + 0.5) / samples
-                        dx = abs(px - size / 2) - (size / 2 - radius)
-                        dy = abs(py - size / 2) - (size / 2 - radius)
-                        distance = math.hypot(max(dx, 0), max(dy, 0)) + min(max(dx, dy), 0) - radius
-                        if distance <= -border_width:
-                            fill_count += 1
-                        elif distance <= 0:
-                            edge_count += 1
-                total = fill_count + edge_count
-                if not total:
-                    raw.extend((0, 0, 0, 0))
-                    continue
-                alpha = round(255 * total / (samples * samples))
-                gradient = min(1.0, max(0.0, y / max(1, size - 1)))
-                face_rgb = tuple(round(fill_rgb[i] * (1 - gradient) + bottom_rgb[i] * gradient) for i in range(3))
-                rgb = tuple(round((face_rgb[i] * fill_count + edge_rgb[i] * edge_count) / total) for i in range(3))
-                raw.extend((*rgb, alpha))
-
-        def chunk(kind: bytes, data: bytes) -> bytes:
-            return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data) & 0xFFFFFFFF)
-
-        png = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">2I5B", size, size, 8, 6, 0, 0, 0)) + chunk(b"IDAT", zlib.compress(bytes(raw), 9)) + chunk(b"IEND", b"")
-        image = tk.PhotoImage(data=base64.b64encode(png))
-        self._rounded_button_images.append(image)
-        return image
-
-    def _configure_rounded_button_styles(self, style):
-        palettes = {
-            "TButton": (COLORS["panel_alt"], COLORS["border"], COLORS["border"], COLORS["panel"]),
-            "Accent.TButton": ("#FFE19E", "#FFF0CA", COLORS["cyan_bright"], COLORS["border"]),
-            "Secondary.TButton": (COLORS["panel_alt"], COLORS["border"], COLORS["cyan"], COLORS["panel"]),
-            "Pressed.TButton": (COLORS["cyan"], COLORS["cyan_bright"], COLORS["cyan_bright"], COLORS["panel"]),
-            "Pressed.Accent.TButton": ("#FFEFB7", "#FFF6D8", COLORS["cyan"], COLORS["border"]),
-            "Pressed.Secondary.TButton": (COLORS["cyan"], COLORS["cyan_bright"], COLORS["cyan_bright"], COLORS["panel"]),
-        }
-        inner = [("Button.padding", {"sticky": "nswe", "children": [("Button.label", {"sticky": "nswe"})]})]
-        for button_style, (normal, active, pressed, disabled) in palettes.items():
-            element = "IndoSubMod." + button_style.replace(".", "_") + ".border"
-            image = self._make_rounded_button_image(normal, COLORS["border"], "#E48B2D" if "Accent" in button_style else None)
-            active_image = self._make_rounded_button_image(active, COLORS["cyan"] if "Accent" not in button_style else "#F8A33B", "#F8A33B" if "Accent" in button_style else None)
-            pressed_image = self._make_rounded_button_image(pressed, COLORS["cyan_bright"])
-            disabled_image = self._make_rounded_button_image(disabled, COLORS["border"])
-            style.element_create(element, "image", image, ("disabled", disabled_image), ("pressed", pressed_image), ("active", active_image), border=12, sticky="nsew")
-            style.layout(button_style, [(element, {"sticky": "nswe", "children": inner})])
-
-    def _configure_button_animations(self):
-        self.bind_all("<ButtonPress-1>", self._animate_button_press, add="+")
-
-    def _animate_button_press(self, event):
-        button = event.widget
-        if not isinstance(button, ttk.Button) or button.instate(["disabled"]):
-            return
-        original_style = self._button_original_styles.get(button, button.cget("style") or "TButton")
-        pressed_style = "Pressed." + original_style
-        try:
-            pending = self._button_animation_jobs.pop(button, None)
-            if pending:
-                self.after_cancel(pending)
-            self._button_original_styles[button] = original_style
-            button.configure(style=pressed_style)
-
-            def restore():
-                self._button_animation_jobs.pop(button, None)
-                self._button_original_styles.pop(button, None)
-                try:
-                    if button.winfo_exists():
-                        button.configure(style=original_style)
-                except tk.TclError:
-                    pass
-
-            self._button_animation_jobs[button] = self.after(130, restore)
-        except tk.TclError:
-            pass
-
     def _load_saved_api_key(self):
         if not self.api_key.get():
             saved = get_saved_api_key()
@@ -906,7 +1143,20 @@ class IndoSubModApp(tk.Tk):
                 self.api_key.set(saved)
 
     def _build(self):
-        self.hero_canvas = tk.Canvas(self, height=150, background=COLORS["panel"], highlightthickness=1, highlightbackground=COLORS["cyan"])
+        self.page_shell = tk.Frame(self, background=COLORS["background"])
+        self.page_shell.pack(fill="both", expand=True)
+        self.page_canvas = tk.Canvas(self.page_shell, background=COLORS["background"], highlightthickness=0, bd=0)
+        self.page_scrollbar = ttk.Scrollbar(self.page_shell, orient="vertical", command=self.page_canvas.yview)
+        self.page_canvas.configure(yscrollcommand=self.page_scrollbar.set)
+        self.page_scrollbar.pack(side="right", fill="y")
+        self.page_canvas.pack(side="left", fill="both", expand=True)
+        self.content_frame = tk.Frame(self.page_canvas, background=COLORS["background"])
+        self._page_window = self.page_canvas.create_window((0, 0), window=self.content_frame, anchor="nw")
+        self.content_frame.bind("<Configure>", self._update_page_scrollregion)
+        self.page_canvas.bind("<Configure>", lambda event: self.page_canvas.itemconfigure(self._page_window, width=event.width))
+        self.bind_all("<MouseWheel>", self._on_main_mousewheel, add="+")
+
+        self.hero_canvas = tk.Canvas(self.content_frame, height=150, background=COLORS["panel"], highlightthickness=1, highlightbackground=COLORS["cyan"])
         self.hero_canvas.pack(fill="x", padx=18, pady=(12, 6))
         self._draw_hero(self.hero_canvas, "Indonesian video subtitles", "Subtitle video Bahasa Indonesia", "Speech → English → Indonesian. (Ucapan → Inggris → Indonesia.)", use_brand_logo=True)
 
@@ -919,6 +1169,13 @@ class IndoSubModApp(tk.Tk):
         self.mode_box = ttk.Combobox(row, textvariable=self.translation_mode, values=mode_values, state="readonly", width=32)
         self.mode_box.pack(side="left", padx=8)
         self.mode_box.bind("<<ComboboxSelected>>", self._mode_changed)
+        ttk.Checkbutton(row, text="Ultra", variable=self.ultra_mode).pack(side="left", padx=(4, 8))
+        self.ollama_download_button = GoldButton(
+            row,
+            text="Download Ollama\n(Unduh Ollama)",
+            command=self._open_ollama_download,
+        )
+        self.ollama_download_button.pack(side="right", fill="both", expand=True, padx=(110, 0))
         mode_note = bi("Офлайн (Argos) · Своя локальная модель (Ollama) · GPT онлайн", "Luring (Argos) · Model lokal Anda (Ollama) · GPT daring")
         ttk.Label(mode_card, text=mode_note, style="Gold.TLabel", font=("Segoe UI", 9)).pack(anchor="w", padx=12, pady=(0, 8))
 
@@ -928,16 +1185,16 @@ class IndoSubModApp(tk.Tk):
         self.key_entry.pack(side="left", fill="x", expand=True, padx=8)
         enable_clipboard_controls(self.key_entry)
         ttk.Checkbutton(self.key_row, text=bi("Запомнить в Windows", "Simpan di Windows"), variable=self.save_key).pack(side="left")
-        ttk.Button(self.key_row, text=bi("Получить ключ", "Dapatkan kunci"), command=lambda: webbrowser.open("https://platform.openai.com/api-keys")).pack(side="left", padx=(6, 0))
-        self.key_note = ttk.Label(self, text=bi("Текст речи отправляется OpenAI; оплата API отдельная.", "Teks ucapan dikirim ke OpenAI; biaya API ditagihkan terpisah."), style="RootMuted.TLabel", wraplength=950)
+        GoldButton(self.key_row, text=bi("Получить ключ", "Dapatkan kunci"), command=lambda: webbrowser.open("https://platform.openai.com/api-keys")).pack(side="left", padx=(6, 0))
+        self.key_note = ttk.Label(self.content_frame, text=bi("Текст речи отправляется OpenAI; оплата API отдельная.", "Teks ucapan dikirim ke OpenAI; biaya API ditagihkan terpisah."), style="RootMuted.TLabel", wraplength=950)
 
         self.ollama_row = self._make_card()
         ttk.Label(self.ollama_row, text=bi("Локальная модель Ollama:", "Model lokal Ollama:"), style="Card.TLabel").pack(side="left", padx=(10, 0))
         self.ollama_model_box = ttk.Combobox(self.ollama_row, textvariable=self.ollama_model, state="normal", width=32)
         self.ollama_model_box.pack(side="left", fill="x", expand=True, padx=8)
         enable_clipboard_controls(self.ollama_model_box)
-        ttk.Button(self.ollama_row, text=bi("Найти модели", "Cari model"), command=self._refresh_ollama_models).pack(side="left", padx=(0, 8))
-        self.ollama_note = ttk.Label(self, text=bi("Работает локально на этом компьютере. Интернет и облачный API не используются; сначала запустите Ollama и загрузите модель.", "Berjalan secara lokal di komputer ini. Tidak memakai internet atau API cloud; jalankan Ollama dan unduh model terlebih dahulu."), style="RootMuted.TLabel", wraplength=990)
+        GoldButton(self.ollama_row, text=bi("Найти модели", "Cari model"), command=self._refresh_ollama_models).pack(side="left", padx=(0, 8))
+        self.ollama_note = ttk.Label(self.content_frame, text=bi("Работает локально на этом компьютере. Интернет и облачный API не используются; сначала запустите Ollama и загрузите модель.", "Berjalan secara lokal di komputer ini. Tidak memakai internet atau API cloud; jalankan Ollama dan unduh model terlebih dahulu."), style="RootMuted.TLabel", wraplength=990)
 
         self._video_row = self._make_card()
         self._video_row.pack(fill="x", padx=18, pady=3)
@@ -947,7 +1204,7 @@ class IndoSubModApp(tk.Tk):
         self.video_entry = ttk.Entry(video_row, textvariable=self.path)
         self.video_entry.pack(side="left", fill="x", expand=True)
         enable_clipboard_controls(self.video_entry)
-        ttk.Button(video_row, text=bi("Выбрать видео", "Pilih video"), command=self._choose, style="Accent.TButton").pack(side="left", padx=(8, 0))
+        GoldButton(video_row, text=bi("Выбрать видео", "Pilih video"), command=self._choose, style="Accent.TButton").pack(side="left", padx=(8, 0))
         ttk.Label(self._video_row, text=bi("Поддерживаемые форматы: MP4, MKV, MOV, AVI, WebM, M4V, MPEG, MPG, WMV, TS.", "Format yang didukung: MP4, MKV, MOV, AVI, WebM, M4V, MPEG, MPG, WMV, TS."), style="Muted.TLabel", wraplength=990).pack(anchor="w", padx=12, pady=(0, 8))
 
         style_card = self._make_card()
@@ -964,13 +1221,13 @@ class IndoSubModApp(tk.Tk):
         ttk.Label(action_card, text=bi("Исходное видео не меняется: создаётся отдельный MKV с дорожкой субтитров, без перекодирования видео и звука. Прототип предназначен только для тестирования и некоммерческого использования; права на видео остаются у правообладателей.", "Video sumber tetap utuh: aplikasi membuat file MKV terpisah dengan trek subtitle tanpa mengodekan ulang video atau audio. Prototipe ini hanya untuk pengujian dan penggunaan nonkomersial; hak atas video tetap berada pada pemegang hak."), style="Muted.TLabel", wraplength=990).pack(anchor="w", padx=12, pady=(9, 5))
         action_row = ttk.Frame(action_card)
         action_row.pack(fill="x", padx=8, pady=(0, 8))
-        self.start_button = ttk.Button(action_row, text=bi("Создать видео с субтитрами", "Buat video dengan subtitle"), command=self._start, style="Accent.TButton")
+        self.start_button = GoldButton(action_row, text=bi("Создать видео с субтитрами", "Buat video dengan subtitle"), command=self._start, style="Accent.TButton")
         self.start_button.pack(side="left", padx=4)
-        self.feedback_button = ttk.Button(action_row, text=bi("Оценить перевод", "Nilai terjemahan"), command=self._open_feedback, state="disabled")
+        self.feedback_button = GoldButton(action_row, text=bi("Оценить перевод", "Nilai terjemahan"), command=self._open_feedback, state="disabled")
         self.feedback_button.pack(side="left", padx=4)
-        self.subtitle_settings_button = ttk.Button(action_row, text=bi("Настройки субтитров", "Pengaturan subtitle"), command=self._open_subtitle_settings)
+        self.subtitle_settings_button = GoldButton(action_row, text=bi("Настройки субтитров", "Pengaturan subtitle"), command=self._open_subtitle_settings)
         self.subtitle_settings_button.pack(side="left", padx=4)
-        self.support_button = ttk.Button(action_row, text=bi("Поддержать автора", "Dukung kreator"), command=lambda: webbrowser.open("https://buymeacoffee.com/ailautanmod"), style="Accent.TButton")
+        self.support_button = GoldButton(action_row, text=bi("Поддержать автора", "Dukung kreator"), command=lambda: webbrowser.open("https://buymeacoffee.com/ailautanmod"), style="Accent.TButton")
         self.support_button.pack(side="left", padx=4)
 
         status_card = self._make_card()
@@ -980,9 +1237,30 @@ class IndoSubModApp(tk.Tk):
         self.progress.bind("<Configure>", lambda _event: self._draw_processing_progress())
         self.status = tk.StringVar(value=bi("Готово к работе", "Siap digunakan"))
         ttk.Label(status_card, textvariable=self.status, style="Status.TLabel", wraplength=980).pack(anchor="w", padx=12, pady=5)
+        result_row = ttk.Frame(status_card)
+        result_row.pack(fill="x", padx=10, pady=(0, 4))
+        self.open_output_folder_button = GoldButton(
+            result_row,
+            text=bi("Открыть папку готового видео", "Buka folder video hasil"),
+            command=self._open_completed_video_folder,
+            state="disabled",
+        )
+        self.open_output_folder_button.pack(side="left", padx=3)
+        self.open_completed_video_button = GoldButton(
+            result_row,
+            text=bi("Открыть готовое видео", "Buka video hasil"),
+            command=self._open_completed_video,
+            state="disabled",
+        )
+        self.open_completed_video_button.pack(side="left", padx=3)
         ttk.Label(status_card, text=bi("Журнал обработки", "Log pemrosesan"), style="Card.TLabel").pack(anchor="w", padx=12, pady=(5, 2))
-        self.log = tk.Text(status_card, height=4, wrap="word", state="disabled", font=("Segoe UI", 9), background=COLORS["background"], foreground=COLORS["silver"], insertbackground=COLORS["cyan"], selectbackground=COLORS["cyan"], selectforeground=COLORS["ink"], relief="flat", padx=8, pady=6, highlightthickness=1, highlightbackground=COLORS["border"], highlightcolor=COLORS["cyan"])
-        self.log.pack(fill="both", expand=True, padx=10, pady=(0, 8))
+        log_frame = tk.Frame(status_card, background=COLORS["panel"])
+        log_frame.pack(fill="both", expand=True, padx=10, pady=(0, 8))
+        self.log = tk.Text(log_frame, height=5, wrap="word", state="disabled", font=("Segoe UI", 9), background=COLORS["background"], foreground=COLORS["silver"], insertbackground=COLORS["cyan"], selectbackground=COLORS["cyan"], selectforeground=COLORS["ink"], relief="flat", padx=8, pady=6, highlightthickness=1, highlightbackground=COLORS["border"], highlightcolor=COLORS["cyan"])
+        self.log_scrollbar = ttk.Scrollbar(log_frame, orient="vertical", command=self.log.yview)
+        self.log.configure(yscrollcommand=self.log_scrollbar.set)
+        self.log.pack(side="left", fill="both", expand=True)
+        self.log_scrollbar.pack(side="right", fill="y")
         self._mode_changed()
 
     @staticmethod
@@ -1008,17 +1286,17 @@ class IndoSubModApp(tk.Tk):
         self.progress_target = max(self.progress_target, min(99.0, max(0.0, percent)))
         self.progress_reported_value = self.progress_target
         self.progress_reported_at = time.monotonic()
+        self.processing_busy = busy
         self.progress_stage = stage
         self._update_processing_status()
 
     def _advance_processing_progress(self):
         if not self.running or not self.processing_started:
             return
-        elapsed = max(0.0, time.monotonic() - self.processing_started)
-        time_estimate = 99.5 * (1.0 - math.exp(-elapsed / 300.0))
-        since_report = max(0.0, time.monotonic() - self.progress_reported_at) if self.progress_reported_at else 0.0
-        phase_estimate = self.progress_reported_value + since_report * 0.35
-        goal = min(99.5, max(self.progress_target, time_estimate, phase_estimate))
+        # Only report confirmed stage progress. Do not fill the bar based on
+        # elapsed time: a slow local model can otherwise look finished while
+        # it is still waiting on a single response.
+        goal = self.progress_target
         gap = goal - self.progress_percent
         if gap > 0:
             self.progress_percent = min(goal, self.progress_percent + min(0.75, max(0.015, gap * 0.08)))
@@ -1035,16 +1313,66 @@ class IndoSubModApp(tk.Tk):
             remain_en = "estimate available after the first stages"
             remain_id = "perkiraan muncul setelah tahap awal"
         detail = f"Processing progress (estimated): {self.progress_percent:.1f}% • elapsed: {self._format_duration(elapsed)} • remaining: {remain_en}\nProgres pemrosesan (perkiraan): {self.progress_percent:.1f}% • waktu: {self._format_duration(elapsed)} • tersisa: {remain_id}"
+        if self.processing_busy and self.progress_reported_at:
+            waiting = time.monotonic() - self.progress_reported_at
+            if waiting >= 15:
+                detail += (
+                    f"\nWaiting for the current model response: {self._format_duration(waiting)}. It may still be processing."
+                    f"\nMenunggu respons model saat ini: {self._format_duration(waiting)}. Model mungkin masih memproses."
+                )
         self.status.set(f"{self.progress_stage}\n{detail}")
 
     def _make_card(self, parent=None):
-        return tk.Frame(parent or self, background=COLORS["panel"], highlightthickness=1, highlightbackground=COLORS["border"], highlightcolor=COLORS["cyan"], padx=2, pady=2)
+        return tk.Frame(parent or getattr(self, "content_frame", self), background=COLORS["panel"], highlightthickness=1, highlightbackground=COLORS["border"], highlightcolor=COLORS["cyan"], padx=2, pady=2)
+
+    def _open_completed_video_folder(self):
+        path = self.completed_video
+        if not path or not path.parent.is_dir():
+            messagebox.showerror("Output folder unavailable", "The finished video folder could not be found.")
+            return
+        try:
+            os.startfile(str(path.parent))
+        except OSError as exc:
+            messagebox.showerror("Could not open output folder", str(exc))
+
+    def _open_completed_video(self):
+        path = self.completed_video
+        if not path or not path.is_file():
+            messagebox.showerror("Finished video unavailable", "The finished video file could not be found.")
+            return
+        try:
+            os.startfile(str(path))
+        except OSError as exc:
+            messagebox.showerror("Could not open finished video", str(exc))
+
+    def _update_page_scrollregion(self, _event=None):
+        if hasattr(self, "page_canvas") and self.page_canvas.winfo_exists():
+            self.page_canvas.configure(scrollregion=self.page_canvas.bbox("all"))
+
+    def _on_main_mousewheel(self, event):
+        if not hasattr(self, "page_canvas") or not self.page_canvas.winfo_exists():
+            return
+        widget = self.winfo_containing(event.x_root, event.y_root)
+        if widget is not None and widget.winfo_toplevel() is not self:
+            return
+        # Leave wheel scrolling to the log's own text widget when the pointer
+        # is over it; scroll the complete settings page everywhere else.
+        current = widget
+        while current is not None:
+            if current is getattr(self, "log", None):
+                return
+            current = getattr(current, "master", None)
+        units = int(-event.delta / 120) or (-1 if event.delta > 0 else 1)
+        self.page_canvas.yview_scroll(units, "units")
 
     def _draw_hero(self, canvas, title, translation, subtitle, use_brand_logo=False):
         banner_path = application_banner()
         try:
             canvas._banner_image = tk.PhotoImage(file=str(banner_path)).subsample(2, 2)
-            canvas.create_image(0, 0, image=canvas._banner_image, anchor="nw")
+            # The source artwork is taller than the shallow header; shift its viewport down
+            # within the image so the integrated logo and Indonesian houses stay visible.
+            crop_shift = max(0, (canvas._banner_image.height() - int(canvas.cget("height"))) // 3) if use_brand_logo else 0
+            canvas.create_image(0, -crop_shift, image=canvas._banner_image, anchor="nw")
         except (tk.TclError, OSError):
             canvas._banner_image = None
             canvas.configure(background=COLORS["panel"])
@@ -1053,12 +1381,13 @@ class IndoSubModApp(tk.Tk):
         canvas.create_text(26, 70, text=title, anchor="w", fill=COLORS["gold"], font=("Segoe UI", 13, "bold"))
         canvas.create_text(26, 94, text=f"({translation})", anchor="w", fill=COLORS["silver"], font=("Segoe UI", 11))
         canvas.create_text(26, 124, text=subtitle, anchor="w", fill="#B8C9DC", font=("Segoe UI", 9))
-        try:
-            logo_path = application_brand_logo() if use_brand_logo else application_logo()
-            canvas._logo_image = tk.PhotoImage(file=str(logo_path)) if use_brand_logo else tk.PhotoImage(file=str(logo_path)).subsample(8, 8)
-            canvas.create_image(830, 74, image=canvas._logo_image, anchor="center")
-        except (tk.TclError, OSError):
-            canvas._logo_image = None
+        if not use_brand_logo:
+            try:
+                logo_path = application_logo()
+                canvas._logo_image = tk.PhotoImage(file=str(logo_path)).subsample(8, 8)
+                canvas.create_image(830, 74, image=canvas._logo_image, anchor="center")
+            except (tk.TclError, OSError):
+                canvas._logo_image = None
 
     def _mode_changed(self, _event=None):
         mode = MODE_INTERNAL_BY_LABEL.get(self.translation_mode.get(), self.translation_mode.get())
@@ -1098,7 +1427,15 @@ class IndoSubModApp(tk.Tk):
             messagebox.showerror(bi("Видео не выбрано", "Video belum dipilih"), bi("Выберите существующий видеофайл.", "Pilih file video yang tersedia."))
             return
         mode = MODE_INTERNAL_BY_LABEL.get(self.translation_mode.get(), self.translation_mode.get())
+        ultra_mode = self.ultra_mode.get()
         api_key = self.api_key.get().strip()
+        if ultra_mode and not self.offline_available:
+            messagebox.showerror(
+                "Ultra mode",
+                "Ultra mode needs the Argos English-to-Indonesian model. Install it with IndoSubMod Setup first.\n"
+                "(Mode Ultra memerlukan model Argos Inggris-ke-Indonesia. Pasang dahulu melalui IndoSubMod Setup.)",
+            )
+            return
         if mode == GPT_MODE and not api_key:
             messagebox.showerror(bi("Нужен ключ OpenAI API", "Kunci OpenAI API diperlukan"), bi("Введите ключ для режима GPT онлайн.", "Masukkan kunci untuk mode GPT daring."))
             return
@@ -1106,7 +1443,24 @@ class IndoSubModApp(tk.Tk):
         if mode == OLLAMA_MODE and not ollama_model:
             messagebox.showerror(bi("Выберите локальную модель", "Pilih model lokal"), bi("Нажмите «Найти модели» и выберите установленную модель Ollama.", "Klik «Cari model» dan pilih model Ollama yang sudah terpasang."))
             return
-        output_name = video.stem + ".id.mkv"
+        if ultra_mode and mode == ARGOS_MODE:
+            method_tag = "argos-twice"
+        elif ultra_mode and mode == OLLAMA_MODE:
+            model_tag = re.sub(r"[^A-Za-z0-9._-]+", "-", ollama_model).strip(" .-_ ")[:60]
+            method_tag = f"argos-ollama-{model_tag or 'model'}"
+        elif ultra_mode:
+            method_tag = "argos-gpt"
+        elif mode == ARGOS_MODE:
+            method_tag = "argos"
+        elif mode == OLLAMA_MODE:
+            # Keep model names recognizable while removing characters that are
+            # invalid or awkward in Windows filenames.
+            model_tag = re.sub(r"[^A-Za-z0-9._-]+", "-", ollama_model).strip(" .-_ ")[:60]
+            method_tag = f"ollama-{model_tag or 'model'}"
+        else:
+            method_tag = "gpt"
+        ultra_prefix = "Ultra - " if ultra_mode else ""
+        output_name = f"{ultra_prefix}{video.stem}.id.{method_tag}.mkv"
         selected_output = filedialog.asksaveasfilename(
             title=bi("Куда сохранить видео с субтитрами?", "Simpan video bersubtitle di mana?"),
             initialdir=str(video.parent),
@@ -1139,9 +1493,10 @@ class IndoSubModApp(tk.Tk):
         self.progress_target = 0.0
         self.progress_reported_value = 0.0
         self.progress_reported_at = self.processing_started
+        self.processing_busy = False
         self._set_processing_progress(1, bi("Подготовка обработки", "Menyiapkan pemrosesan"), True)
         self.status.set(bi("Обработка видео", "Memproses video"))
-        worker = threading.Thread(target=self._process, args=(video, output_video, self.register.get(), mode, api_key, ollama_model), daemon=True)
+        worker = threading.Thread(target=self._process, args=(video, output_video, self.register.get(), mode, api_key, ollama_model, ultra_mode), daemon=True)
         try:
             worker.start()
         except RuntimeError as exc:
@@ -1150,22 +1505,23 @@ class IndoSubModApp(tk.Tk):
             self.status.set(bi("Не удалось запустить обработку", "Pemrosesan gagal dimulai"))
             messagebox.showerror(bi("Не удалось начать обработку", "Pemrosesan gagal dimulai"), str(exc))
 
-    def _process(self, video: Path, output_video: Path, register: str, mode: str, api_key: str, ollama_model: str = ""):
+    def _process(self, video: Path, output_video: Path, register: str, mode: str, api_key: str, ollama_model: str = "", ultra_mode: bool = False):
         try:
             self.events.put(("log", f"Video: {video}\n(Video: {video})"))
             self.events.put(("progress", 2, bi("Подготовка и загрузка модели Whisper", "Menyiapkan dan memuat model Whisper"), True))
             from faster_whisper import WhisperModel
 
             translator = None
-            if mode == ARGOS_MODE:
-                self.events.put(("log", bi("Загружаю офлайн-модель перевода en → id", "Memuat model terjemahan luring en → id")))
+            if mode == ARGOS_MODE or ultra_mode:
+                stage = "Loading Argos first pass (Memuat tahap pertama Argos)" if ultra_mode else bi("Загружаю офлайн-модель перевода en → id", "Memuat model terjemahan luring en → id")
+                self.events.put(("log", stage))
                 translator = load_offline_translator()
             elif mode == OLLAMA_MODE:
                 self.events.put(("log", f"Translation uses the local Ollama model: {ollama_model}.\n(Terjemahan menggunakan model Ollama lokal: {ollama_model}.)"))
             model = WhisperModel("small", device="cpu", compute_type="int8", cpu_threads=min(8, max(1, os.cpu_count() or 4)))
             self.events.put(("log", bi("Распознаю речь и перевожу её на английский", "Mengenali ucapan dan menerjemahkannya ke bahasa Inggris")))
             self.events.put(("progress", 4, bi("Распознавание речи", "Mengenali ucapan"), True))
-            segments, info = model.transcribe(str(video), task="translate", beam_size=5, vad_filter=True)
+            segments, info = model.transcribe(str(video), task="translate", beam_size=5, vad_filter=True, word_timestamps=True)
             output = output_video.with_suffix(".srt")
             recognized = []
             duration = float(getattr(info, "duration", 0) or 0)
@@ -1173,7 +1529,17 @@ class IndoSubModApp(tk.Tk):
             for segment in segments:
                 text = segment.text.strip()
                 if text:
-                    recognized.append((segment.start, segment.end, text))
+                    start_time, end_time = float(segment.start), float(segment.end)
+                    words = list(getattr(segment, "words", None) or [])
+                    if words:
+                        first_word = next((word for word in words if getattr(word, "start", None) is not None), None)
+                        last_word = next((word for word in reversed(words) if getattr(word, "end", None) is not None), None)
+                        if first_word is not None and last_word is not None:
+                            precise_start = max(0.0, float(first_word.start))
+                            precise_end = float(last_word.end)
+                            if precise_end > precise_start:
+                                start_time, end_time = precise_start, precise_end
+                    recognized.append((start_time, end_time, text))
                 if duration > 0:
                     pct = 4.0 + 61.0 * min(1.0, max(0.0, float(segment.end) / duration))
                     if int(pct) > last_whisper_percent:
@@ -1188,22 +1554,45 @@ class IndoSubModApp(tk.Tk):
             temporary_subtitle = output.with_name(output.stem + ".partial.srt")
             try:
                 with temporary_subtitle.open("w", encoding="utf-8-sig", newline="\n") as stream:
-                    for offset in range(0, len(recognized), 20):
-                        batch = recognized[offset:offset + 20]
+                    batch_size = 1 if ultra_mode and mode == OLLAMA_MODE else (10 if mode == OLLAMA_MODE else 20)
+                    for offset in range(0, len(recognized), batch_size):
+                        batch = recognized[offset:offset + batch_size]
                         completed = offset + len(batch)
                         pct = 65.0 + 27.0 * completed / len(recognized)
                         stage = f"Translating into Indonesian: {completed}/{len(recognized)} segments\nMenerjemahkan ke bahasa Indonesia: {completed}/{len(recognized)} segmen"
                         english_batch = [item[2] for item in batch]
                         missing = [i for i, source in enumerate(english_batch) if find_learned_translation(source, examples, register) is None]
                         newly_translated: dict[int, str] = {}
+                        argos_drafts = None
+                        if ultra_mode and missing:
+                            argos_stage = (
+                                f"Ultra pass 1/2 — Argos segment {offset + 1}/{len(recognized)}."
+                                f"\nTahap Ultra 1/2 — segmen Argos {offset + 1}/{len(recognized)}."
+                            )
+                            self.events.put(("progress", 65.0 + 27.0 * offset / len(recognized), argos_stage, True))
+                            self.events.put(("log", argos_stage))
+                            argos_drafts = [
+                                apply_register(english_batch[i], translator.translate(english_batch[i]), register)
+                                for i in missing
+                            ]
+                        if missing and mode in (GPT_MODE, OLLAMA_MODE):
+                            provider_name = f"Ollama ({ollama_model})" if mode == OLLAMA_MODE else "GPT"
+                            wait_stage = (
+                                f"{'Ultra pass 2/2 — ' if ultra_mode else ''}Waiting for {provider_name}, segment {offset + 1}/{len(recognized)}."
+                                f"\n{'Tahap Ultra 2/2 — ' if ultra_mode else ''}Menunggu {provider_name}, segmen {offset + 1}/{len(recognized)}."
+                            )
+                            self.events.put(("progress", 65.0 + 27.0 * offset / len(recognized), wait_stage, True))
+                            self.events.put(("log", wait_stage))
                         if missing and mode == GPT_MODE:
-                            translated = translate_with_gpt(api_key, [english_batch[i] for i in missing], register, examples)
+                            translated = translate_with_gpt(api_key, [english_batch[i] for i in missing], register, examples, argos_drafts)
                             newly_translated.update(zip(missing, translated))
                         elif missing and mode == OLLAMA_MODE:
-                            translated = translate_with_ollama(ollama_model, [english_batch[i] for i in missing], register, examples)
+                            translated = translate_with_ollama(ollama_model, [english_batch[i] for i in missing], register, examples, argos_drafts)
                             newly_translated.update(zip(missing, translated))
                         elif missing:
                             for i in missing:
+                                # Ultra with Argos selected deliberately performs
+                                # a second Argos pass on the English source.
                                 candidate = apply_register(english_batch[i], translator.translate(english_batch[i]), register)
                                 newly_translated[i] = REVIEW_PLACEHOLDER if is_rejected_translation(english_batch[i], candidate, examples, register) else candidate
                         if mode in (GPT_MODE, OLLAMA_MODE):
@@ -1226,10 +1615,11 @@ class IndoSubModApp(tk.Tk):
                 temporary_subtitle.unlink(missing_ok=True)
             provider_en = "Argos offline model" if mode == ARGOS_MODE else (f"local Ollama model: {ollama_model}" if mode == OLLAMA_MODE else "GPT online")
             provider_id = "model Argos luring" if mode == ARGOS_MODE else (f"model Ollama lokal: {ollama_model}" if mode == OLLAMA_MODE else "GPT daring")
-            message = f"Done (Selesai): {output_video}\nSubtitle file (File subtitle): {output}\nSource language (Bahasa sumber): {info.language} ({info.language_probability:.0%}). Translation flow (Alur terjemahan): source language → English → Indonesian ({provider_en}; {provider_id}). The MKV has subtitles with a translucent gray background. (MKV berisi subtitle dengan latar abu-abu transparan.) The separate SRT is plain text. (File SRT terpisah berupa teks biasa.) Segments (Jumlah segmen): {count}."
+            flow = f"Argos first pass → {provider_en} ({provider_id})" if ultra_mode and mode != ARGOS_MODE else ("Argos pass 1 → Argos pass 2" if ultra_mode else f"{provider_en} ({provider_id})")
+            message = f"Done (Selesai): {output_video}\nSubtitle file (File subtitle): {output}\nSource language (Bahasa sumber): {info.language} ({info.language_probability:.0%}). Translation flow (Alur terjemahan): source language → English → Indonesian ({flow}). The MKV has subtitles with a translucent gray background. (MKV berisi subtitle dengan latar abu-abu transparan.) The separate SRT is plain text. (File SRT terpisah berupa teks biasa.) Segments (Jumlah segmen): {count}."
             self.events.put(("done", message, (output, output_video, records, register)))
         except Exception as exc:
-            self.events.put(("error", bi(f"{type(exc).__name__}: {exc}", f"{type(exc).__name__}: {exc}")))
+            self.events.put(("error", str(exc).strip() or f"Unexpected processing error ({type(exc).__name__})."))
         finally:
             self.events.put(("worker_exit",))
 
@@ -1240,9 +1630,11 @@ class IndoSubModApp(tk.Tk):
                 kind = event[0]
                 message = event[1] if len(event) > 1 else ""
                 if kind == "log":
+                    follow_tail = self.log.yview()[1] >= 0.999
                     self.log.configure(state="normal")
                     self.log.insert("end", message + "\n")
-                    self.log.see("end")
+                    if follow_tail:
+                        self.log.see("end")
                     self.log.configure(state="disabled")
                 elif kind == "progress":
                     self._set_processing_progress(event[1], event[2], event[3])
@@ -1264,6 +1656,11 @@ class IndoSubModApp(tk.Tk):
                     if kind == "done":
                         self.progress_percent = 100.0
                         self._draw_processing_progress()
+                    elif kind == "error":
+                        self.progress_percent = 0.0
+                        self.progress_target = 0.0
+                        self.progress_reported_value = 0.0
+                        self._draw_processing_progress()
                     else:
                         self._draw_processing_progress()
                     self.start_button.configure(state="normal")
@@ -1273,7 +1670,10 @@ class IndoSubModApp(tk.Tk):
                     else:
                         if len(event) > 2:
                             self.current_output, self.current_video, self.current_records, self.current_register = event[2]
+                            self.completed_video = self.current_video
                             self.feedback_button.configure(state="normal")
+                            self.open_output_folder_button.configure(state="normal")
+                            self.open_completed_video_button.configure(state="normal")
                         messagebox.showinfo(bi("Субтитры готовы", "Subtitle selesai"), message)
         except queue.Empty:
             pass
@@ -1302,6 +1702,11 @@ class IndoSubModApp(tk.Tk):
         background_enabled = tk.BooleanVar(value=settings["background_enabled"])
         opacity = tk.IntVar(value=settings["background_opacity"])
         wrap_width = tk.IntVar(value=settings["max_chars_per_line"])
+        position_choices = {
+            "bottom": "Bottom edge / Bawah layar",
+            "center": "Center / Tengah layar",
+        }
+        subtitle_position = tk.StringVar(value=position_choices[settings["alignment"]])
 
         font_row = ttk.Frame(card)
         font_row.pack(fill="x", padx=12, pady=(12, 8))
@@ -1319,6 +1724,11 @@ class IndoSubModApp(tk.Tk):
         ttk.Label(wrap_row, text=bi("Символов в строке до переноса", "Karakter per baris sebelum dilipat"), style="Card.TLabel").pack(anchor="w", pady=(0, 4))
         ttk.Spinbox(wrap_row, from_=24, to=72, textvariable=wrap_width).pack(fill="x")
 
+        position_row = ttk.Frame(card)
+        position_row.pack(fill="x", padx=12, pady=8)
+        ttk.Label(position_row, text=bi("Расположение субтитров", "Posisi subtitle"), style="Card.TLabel").pack(anchor="w", pady=(0, 4))
+        ttk.Combobox(position_row, textvariable=subtitle_position, values=tuple(position_choices.values()), state="readonly").pack(fill="x")
+
         background_checkbox = ttk.Checkbutton(card, text=bi("Без серого фона", "Tanpa latar abu-abu"), variable=background_enabled)
         background_checkbox.pack(anchor="w", padx=12, pady=(8, 4))
         opacity_label = ttk.Label(card, text=bi("Непрозрачность серого фона", "Opasitas latar abu-abu"), style="Card.TLabel")
@@ -1328,8 +1738,19 @@ class IndoSubModApp(tk.Tk):
 
         preview = tk.Frame(window, background=COLORS["panel"], highlightthickness=1, highlightbackground=COLORS["border"], padx=18, pady=12)
         preview.pack(fill="x", padx=18, pady=8)
-        preview_text = tk.Label(preview, text="Centered subtitle preview\nwith a gray background\n(Pratinjau subtitle dengan latar abu-abu)", background="#404040", foreground="#FFFFFF", font=(font_name.get(), min(28, font_size.get())), justify="center", padx=14, pady=7)
-        preview_text.pack(anchor="center")
+        preview_canvas = tk.Canvas(preview, height=180, background=COLORS["background"], highlightthickness=0)
+        preview_canvas.pack(fill="x")
+        preview_text = tk.Label(preview_canvas, text="Subtitle position preview\nPratinjau posisi subtitle", background="#404040", foreground="#FFFFFF", font=(font_name.get(), min(28, font_size.get())), justify="center", padx=14, pady=7)
+        preview_item = preview_canvas.create_window(0, 0, window=preview_text, anchor="s")
+
+        def position_preview(_event=None):
+            width = max(1, preview_canvas.winfo_width())
+            height = max(1, preview_canvas.winfo_height())
+            at_bottom = subtitle_position.get() == position_choices["bottom"]
+            preview_canvas.coords(preview_item, width // 2, height - 8 if at_bottom else height // 2)
+            preview_canvas.itemconfigure(preview_item, anchor="s" if at_bottom else "center")
+
+        preview_canvas.bind("<Configure>", position_preview)
 
         def refresh_preview(*_args):
             try:
@@ -1338,6 +1759,7 @@ class IndoSubModApp(tk.Tk):
                 base = (13, 25, 36)
                 gray = tuple(round(channel * opacity_value + background * (1 - opacity_value)) for channel, background in zip((64, 64, 64), base))
                 preview_text.configure(background="#%02x%02x%02x" % gray if background_enabled.get() else COLORS["panel"])
+                position_preview()
             except (tk.TclError, ValueError):
                 pass
 
@@ -1345,6 +1767,7 @@ class IndoSubModApp(tk.Tk):
         font_size.trace_add("write", refresh_preview)
         opacity.trace_add("write", refresh_preview)
         background_enabled.trace_add("write", refresh_preview)
+        subtitle_position.trace_add("write", refresh_preview)
 
         def update_background_controls():
             state = "normal" if background_enabled.get() else "disabled"
@@ -1365,6 +1788,7 @@ class IndoSubModApp(tk.Tk):
                     "background_enabled": background_enabled.get(),
                     "background_opacity": min(90, max(10, int(opacity.get()))),
                     "max_chars_per_line": min(72, max(24, int(wrap_width.get()))),
+                    "alignment": "bottom" if subtitle_position.get() == position_choices["bottom"] else "center",
                 }
                 save_subtitle_settings(values)
             except (OSError, ValueError, tk.TclError) as exc:
@@ -1372,8 +1796,8 @@ class IndoSubModApp(tk.Tk):
                 return
             window.destroy()
 
-        ttk.Button(buttons, text=bi("Отмена", "Batal"), command=window.destroy).pack(side="right", padx=(6, 0))
-        ttk.Button(buttons, text=bi("Сохранить", "Simpan"), command=save, style="Accent.TButton").pack(side="right")
+        GoldButton(buttons, text=bi("Отмена", "Batal"), command=window.destroy).pack(side="right", padx=(6, 0))
+        GoldButton(buttons, text=bi("Сохранить", "Simpan"), command=save, style="Accent.TButton").pack(side="right")
 
     def _open_feedback(self):
         if not self.current_records or not self.current_output:
@@ -1386,8 +1810,8 @@ class IndoSubModApp(tk.Tk):
                 window.iconbitmap(default=str(icon))
             except tk.TclError:
                 pass
-        window.geometry("1000x760")
-        window.minsize(860, 620)
+        window.geometry("1000x900")
+        window.minsize(900, 720)
         window.configure(background=COLORS["background"])
         hero = tk.Canvas(window, height=180, background=COLORS["panel"], highlightthickness=1, highlightbackground=COLORS["gold"])
         hero.pack(fill="x", padx=14, pady=(14, 7))
@@ -1396,14 +1820,19 @@ class IndoSubModApp(tk.Tk):
         table_card = self._make_card(window)
         table_card.pack(fill="both", expand=True, padx=14, pady=5)
         columns = ("n", "english", "indonesian")
-        tree = ttk.Treeview(table_card, columns=columns, show="headings", selectmode="browse")
+        tree_frame = ttk.Frame(table_card)
+        tree_frame.pack(fill="both", expand=True, padx=8, pady=8)
+        tree = ttk.Treeview(tree_frame, columns=columns, show="headings", selectmode="browse")
         tree.heading("n", text="#")
         tree.heading("english", text="English (Inggris)")
         tree.heading("indonesian", text="Indonesian (Bahasa Indonesia)")
         tree.column("n", width=45, stretch=False)
         tree.column("english", width=380)
         tree.column("indonesian", width=420)
-        tree.pack(fill="both", expand=True, padx=8, pady=8)
+        tree_scrollbar = ttk.Scrollbar(tree_frame, orient="vertical", command=tree.yview)
+        tree.configure(yscrollcommand=tree_scrollbar.set)
+        tree.pack(side="left", fill="both", expand=True)
+        tree_scrollbar.pack(side="right", fill="y")
         ids = []
         for index, record in enumerate(self.current_records):
             ids.append(tree.insert("", "end", values=(index + 1, record["english"], record["indonesian"])))
@@ -1507,12 +1936,16 @@ class IndoSubModApp(tk.Tk):
 
         buttons = ttk.Frame(window)
         buttons.pack(anchor="e", padx=14, pady=10)
-        ttk.Button(buttons, text=bi("Хороший перевод", "Terjemahan bagus"), command=lambda: save_current(False), style="Secondary.TButton").pack(side="left", padx=4)
-        ttk.Button(buttons, text=bi("Плохой перевод", "Terjemahan buruk"), command=mark_bad, style="Secondary.TButton").pack(side="left", padx=4)
-        ttk.Button(buttons, text=bi("Сохранить исправление", "Simpan koreksi"), command=lambda: save_current(True), style="Accent.TButton").pack(side="left", padx=4)
-        ttk.Button(buttons, text=bi("Закрыть", "Tutup"), command=window.destroy, style="Secondary.TButton").pack(side="left", padx=4)
+        GoldButton(buttons, text=bi("Хороший перевод", "Terjemahan bagus"), command=lambda: save_current(False), style="Secondary.TButton").pack(side="left", padx=4)
+        GoldButton(buttons, text=bi("Плохой перевод", "Terjemahan buruk"), command=mark_bad, style="Secondary.TButton").pack(side="left", padx=4)
+        GoldButton(buttons, text=bi("Сохранить исправление", "Simpan koreksi"), command=lambda: save_current(True), style="Accent.TButton").pack(side="left", padx=4)
+        GoldButton(buttons, text=bi("Закрыть", "Tutup"), command=window.destroy, style="Secondary.TButton").pack(side="left", padx=4)
 
 
 if __name__ == "__main__":
     IndoSubModApp().mainloop()
+
+
+
+
 

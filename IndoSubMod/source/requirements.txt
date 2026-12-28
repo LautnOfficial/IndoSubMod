@@ -1,4 +1,6 @@
 faster-whisper==1.2.1
+# Fixes the malicious model deserialization out-of-bounds read (CVE-2026-102567).
+ctranslate2==4.8.2
 # PyAV 19 removed an argument used by the current stable faster-whisper audio decoder.
 av==18.1.0
 argostranslate==1.11.0

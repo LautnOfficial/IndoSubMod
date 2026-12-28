@@ -1,6 +1,6 @@
 # IndoSubMod — Panduan Penggunaan
 
-**Versi 1.6.54 · Windows 64-bit**
+**Versi 1.6.61 · Windows 64-bit**
 
 ## Instalasi
 
@@ -26,7 +26,7 @@ File video sumber tetap utuh. Hasil berupa file MKV baru dengan trek subtitle te
 ## Mode terjemahan
 
 - **Offline:** Argos Translate menerjemahkan dari English ke Indonesian secara lokal. Tidak memerlukan API key dan teks tidak dikirim ke layanan online.
-- **Model lokal Anda (Ollama):** IndoSubMod hanya mengirim teks ke API Ollama lokal di komputer ini (`127.0.0.1:11434`). Penerjemahan tidak menggunakan API cloud atau internet. Pemasang dapat memasang Ollama dan model terjemahan lokal Qwen2.5 1.5B secara otomatis jika komponennya dipilih; pilih model tersebut di aplikasi. Ollama adalah runtime lokal, sedangkan model pilihan Anda yang menerjemahkan. Mengunduh Ollama dan bobot model memerlukan ruang disk dan biasanya koneksi internet; setelah diunduh, inferensi dapat berjalan luring.
+- **Model lokal Anda (Ollama):** IndoSubMod hanya mengirim teks ke API Ollama lokal di komputer ini (`127.0.0.1:11434`). Tombol **Unduh Ollama** membuka halaman resmi Ollama untuk Windows. Ollama dan model dipasang atau diunduh secara terpisah; setelah itu, pilih model di aplikasi. Penerjemahan tidak menggunakan API cloud, dan inferensi dapat berjalan luring setelah model diunduh.
 - **GPT online:** memerlukan koneksi internet dan OpenAI API key. Teks bahasa Inggris yang dikenali dikirim ke OpenAI untuk diterjemahkan. Biaya API dapat berlaku terpisah dari langganan ChatGPT.
 
 Pilih mode online hanya jika Anda menyetujui pemrosesan teks melalui layanan tersebut. Agar teks subtitle tidak dikirim ke cloud, gunakan model lokal atau Argos. Pengenalan ucapan dilakukan secara lokal oleh Whisper setelah model tersedia.
@@ -48,7 +48,7 @@ Video yang didukung bergantung pada format yang dapat dibaca FFmpeg, termasuk MP
 
 # IndoSubMod — User Guide
 
-**Version 1.6.54 · Windows 64-bit**
+**Version 1.6.61 · Windows 64-bit**
 
 ## Installation
 
@@ -74,7 +74,7 @@ The source video file remains unchanged. The output is a new MKV with a separate
 ## Translation modes
 
 - **Offline:** Argos Translate translates English to Indonesian locally. No API key is required, and text is not sent to an online service.
-- **Your local model (Ollama):** IndoSubMod sends text only to Ollama's local API on this computer (`127.0.0.1:11434`). Translation does not use a cloud API or internet. On first launch, IndoSubMod asks whether to open the official Ollama for Windows download page. IndoSubMod does not install Ollama or download a model. After installing Ollama, download a model separately and select it in the app. Ollama is the local runtime, and your selected model performs the translation. Downloading Ollama and model weights takes disk space and usually requires internet; after download, inference can run offline.
+- **Your local model (Ollama):** IndoSubMod sends text only to Ollama's local API on this computer (`127.0.0.1:11434`). The **Download Ollama** button opens the official Ollama for Windows page. Install Ollama and download a model separately, then select that model in the app. Translation does not use a cloud API, and inference can run offline after the model is downloaded.
 - **GPT online:** requires an internet connection and an OpenAI API key. Recognized English text is sent to OpenAI for translation. API charges may apply separately from a ChatGPT subscription.
 
 Choose online mode only if you agree to have the text processed by that service. To keep subtitle text off cloud services, choose the local model or Argos. Speech recognition runs locally with Whisper once its model is available.

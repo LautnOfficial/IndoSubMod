@@ -237,6 +237,7 @@ try {
     Copy-Item $versionSource (Join-Path $source 'IndoSubMod_version.py') -Force
     Copy-Item (Join-Path $PSScriptRoot 'IndoSubMod.ico') (Join-Path $source 'IndoSubMod.ico') -Force
     Copy-Item (Join-Path $PSScriptRoot 'IndoSubModBanner.png') (Join-Path $source 'IndoSubModBanner.png') -Force
+    Copy-Item (Join-Path $PSScriptRoot 'IndoSubModHeroBanner.png') (Join-Path $source 'IndoSubModHeroBanner.png') -Force
     Copy-Item (Join-Path $PSScriptRoot 'IndoSubModLogo.png') (Join-Path $source 'IndoSubModLogo.png') -Force
     Copy-Item (Join-Path $PSScriptRoot 'AILautanModBanner.png') (Join-Path $source 'AILautanModBanner.png') -Force
     Copy-Item (Join-Path $PSScriptRoot 'AILautanModBannerDisplay.png') (Join-Path $source 'AILautanModBannerDisplay.png') -Force
@@ -323,6 +324,7 @@ try {
     $sourceVersionFile = Get-Item -LiteralPath (Join-Path $source 'IndoSubMod_version.py')
     $sourceIconFile = Get-Item -LiteralPath (Join-Path $source 'IndoSubMod.ico')
     $sourceBannerFile = Get-Item -LiteralPath (Join-Path $source 'IndoSubModBanner.png')
+    $sourceHeroBannerFile = Get-Item -LiteralPath (Join-Path $source 'IndoSubModHeroBanner.png')
     $sourceLogoFile = Get-Item -LiteralPath (Join-Path $source 'IndoSubModLogo.png')
     $sourceBrandLogoFile = Get-Item -LiteralPath (Join-Path $source 'AILautanModBanner.png')
     $sourceBrandLogoDisplayFile = Get-Item -LiteralPath (Join-Path $source 'AILautanModBannerDisplay.png')
@@ -330,6 +332,7 @@ try {
         ((Get-Item -LiteralPath $existingBundleExe).Length -gt 10000000) -and
         ((Get-Item -LiteralPath $existingBundleExe).LastWriteTime -ge $sourceAppFile.LastWriteTime) -and
         ((Get-Item -LiteralPath $existingBundleExe).LastWriteTime -ge $sourceBannerFile.LastWriteTime) -and
+        ((Get-Item -LiteralPath $existingBundleExe).LastWriteTime -ge $sourceHeroBannerFile.LastWriteTime) -and
         ((Get-Item -LiteralPath $existingBundleExe).LastWriteTime -ge $sourceLogoFile.LastWriteTime) -and
         ((Get-Item -LiteralPath $existingBundleExe).LastWriteTime -ge $sourceBrandLogoFile.LastWriteTime) -and
         ((Get-Item -LiteralPath $existingBundleExe).LastWriteTime -ge $sourceBrandLogoDisplayFile.LastWriteTime) -and
@@ -349,12 +352,13 @@ try {
         $iconPath = Join-Path $source 'IndoSubMod.ico'
             $iconData = "$iconPath;."
             $bannerData = "$(Join-Path $source 'IndoSubModBanner.png');."
+            $heroBannerData = "$(Join-Path $source 'IndoSubModHeroBanner.png');."
             $logoData = "$(Join-Path $source 'IndoSubModLogo.png');."
             $brandLogoData = "$(Join-Path $source 'AILautanModBanner.png');."
             $brandLogoDisplayData = "$(Join-Path $source 'AILautanModBannerDisplay.png');."
         Push-Location $source
         try {
-            $pyInstallerArgs = @('-m','PyInstaller','--noconfirm','--clean','--onedir','--noconsole','--name','IndoSubMod','--icon',$iconPath,'--add-data',$iconData,'--add-data',$bannerData,'--add-data',$logoData,'--add-data',$brandLogoData,'--add-data',$brandLogoDisplayData,'--collect-all','faster_whisper','--collect-all','ctranslate2','--collect-all','av','--collect-all','onnxruntime','--collect-all','argostranslate','--collect-all','sentencepiece','--collect-all','keyring','--collect-all','imageio_ffmpeg','--collect-binaries','torch','--hidden-import','keyring.backends.Windows','IndoSubMod.py')
+            $pyInstallerArgs = @('-m','PyInstaller','--noconfirm','--clean','--onedir','--noconsole','--name','IndoSubMod','--icon',$iconPath,'--add-data',$iconData,'--add-data',$bannerData,'--add-data',$heroBannerData,'--add-data',$logoData,'--add-data',$brandLogoData,'--add-data',$brandLogoDisplayData,'--collect-all','faster_whisper','--collect-all','ctranslate2','--collect-all','av','--collect-all','onnxruntime','--collect-all','argostranslate','--collect-all','sentencepiece','--collect-all','keyring','--collect-all','imageio_ffmpeg','--collect-binaries','torch','--hidden-import','keyring.backends.Windows','IndoSubMod.py')
             $buildResult = Invoke-NativeTool $venvPython $pyInstallerArgs
             if ($buildResult.ExitCode -ne 0) { throw "EXE build failed.`n$($buildResult.Output)" }
         } finally { Pop-Location }
